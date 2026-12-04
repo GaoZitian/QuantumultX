@@ -265,44 +265,69 @@ function requireCheckinState(result) {
   return data;
 }
 
-function notifyCheckinState(token, already, before, after, checkinJson) {
+function notifyCheckinState(token, already, stateChanged, balanceBefore, before, after, checkinJson) {
   return queryCredits(token).then(function (result) {
     var total = result && isSuccess(result.response, result.json) ? extractTotalCredits(result.json) : null;
+    var balanceIncreased = balanceBefore !== null && total !== null && total > balanceBefore;
     var earned = extractEarnedCredits(checkinJson);
-    if (earned === null) earned = firstNumber([before.single_checkin_credits]);
+    if (earned === null && stateChanged) {
+      earned = firstNumber([before.single_checkin_credits]);
+    }
     var day = firstNumber([after.current_day]);
-    var title = already ? "今日已签到" : "签到成功";
-    if (!already && earned !== null) title += "，获得 " + earned + " 积分";
+    var title;
+    if (balanceIncreased) {
+      title = already
+        ? "积分已增加 " + (total - balanceBefore) + "（签到接口提示已签到）"
+        : "签到成功，积分增加 " + (total - balanceBefore);
+    } else if (already) {
+      title = "签到接口返回已签到，未确认积分到账";
+    } else if (stateChanged) {
+      title = "签到状态已更新，积分未确认";
+    } else {
+      title = "签到请求已提交，积分未确认";
+    }
     var detail = total === null ? "剩余积分: 查询失败" : "剩余积分: " + total;
+    if (balanceBefore !== null && total !== null) {
+      var delta = total - balanceBefore;
+      detail += "\n本次余额变化: " + (delta > 0 ? "+" : "") + delta;
+    }
+    if (earned !== null) detail += "\n签到接口返回奖励数: " + earned + "（不等同于余额已到账）";
     if (day !== null) detail += "\n签到天数: " + day;
+    if (!already && !balanceIncreased && !stateChanged) {
+      detail += "\n服务端未确认签到状态变化，请核对官网积分明细";
+    }
     console.log("[MindVideo] " + title + " | " + detail.replace(/\n/g, " | "));
     $notify("MindVideo 签到", title, detail);
   });
 }
 
 function runCheckin(token) {
-  return queryCheckinRecords(token).then(function (result) {
-    var before = requireCheckinState(result);
+  return Promise.all([queryCheckinRecords(token), queryCredits(token)]).then(function (results) {
+    var before = requireCheckinState(results[0]);
+    var creditsBefore = results[1];
+    var balanceBefore = creditsBefore && isSuccess(creditsBefore.response, creditsBefore.json)
+      ? extractTotalCredits(creditsBefore.json)
+      : null;
+
+    // can_checkin_today=false 不等于已产生今日签到积分记录；仍调用官网实际签到接口一次。
     if (!before.can_checkin_today) {
-      return notifyCheckinState(token, true, before, before, null);
+      console.log("[MindVideo] 状态接口显示今日不可签到，仍尝试一次签到提交以核实服务端结果");
     }
     return fetchApi("/api/checkin", "POST", token).then(function (checkinResult) {
       var message = getMessage(checkinResult.json);
       var already = checkinResult.response.statusCode === 200 && isAlreadyCheckedIn(message);
       if (!already) requireSuccess(checkinResult, "签到提交");
-      // POST 成功后必须读回服务端状态；不通过改写响应或本地推算冒充签到成功。
+
       return queryCheckinRecords(token).then(function (verified) {
         var after = requireCheckinState(verified);
-        if (after.can_checkin_today) throw new Error("服务端仍显示今天可签到");
-        return { data: after };
+        return {
+          data: after,
+          stateChanged: before.can_checkin_today && !after.can_checkin_today
+        };
       }).catch(function () {
-        return null;
+        return { data: {}, stateChanged: false };
       }).then(function (verified) {
-        if (!verified) {
-          $notify("MindVideo 签到", "签到状态未确认", "提交后未能确认已签到，请在官网查看；脚本不会自动重复提交");
-          return;
-        }
-        return notifyCheckinState(token, already, before, verified.data, checkinResult.json);
+        return notifyCheckinState(token, already, verified.stateChanged, balanceBefore, before, verified.data, checkinResult.json);
       });
     });
   });
