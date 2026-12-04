@@ -1,44 +1,40 @@
 /******************************
 
 脚本功能：MindVideo AI 每日签到领积分
-更新时间：2026-07-07
+更新说明：2026-12-05
 使用说明：
-  1. 打开 Quantumult X，配置好 [MITM] 后访问 mindvideo.ai 并登录
-  2. 登录后脚本自动抓取 Cookie 并保存
-  3. 添加定时任务，每天 00:04 自动签到
+  1. 在 Quantumult X 添加下方 [rewrite_local]、[task_local] 与 [MITM] 配置
+  2. 在浏览器打开 https://www.mindvideo.ai/zh/home/ 并登录，刷新页面自动保存 Token
+  3. 每天 00:04 自动刷新 Token（若接口返回新 Token）并签到
+  4. 手动运行并设置 argument=list=1 可查看认证信息状态
 
 [rewrite_local]
-^https?:\/\/.*mindvideo.* url script-request-header https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/MindVideo.js
+^https:\/\/api-app\.mindvideo\.ai\/api\/.* url script-request-header https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/MindVideo.js
 
 [task_local]
 4 0 * * * https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/MindVideo.js, tag=MindVideo签到, img-url=https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/icons/MindVideo.png, enabled=true
 
 [MITM]
-hostname = %APPEND% mindvideo.ai, *.mindvideo.ai
+hostname = %APPEND% api-app.mindvideo.ai
 
 ******************************/
 
-// === 顶层调试：脚本只要被加载就弹窗 ===
-$notify("MindVideo 测试", "脚本被加载", "URL: " + (typeof $request !== "undefined" ? $request.url || "定时任务" : "N/A"));
-$notify("MindVideo 测试", "isGetHeader=" + (typeof $request !== "undefined" && $request.headers ? "true" : "false"), "store=" + (typeof $prefs !== "undefined" ? "true" : "false"));
-// === 顶层调试结束 ===
+var STORE_KEY = "MindVideo_Checkin_Store";
+var API_BASE = "https://api-app.mindvideo.ai";
+var UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 
-const STORE_KEY = "MindVideo_Checkin_Store";
-const API_BASE = "https://api-app.mindvideo.ai";
-
-function safeJsonParse(str) {
-  try { return JSON.parse(str); } catch (_) { return null; }
+function safeJsonParse(value) {
+  try { return JSON.parse(value); } catch (_) { return null; }
 }
 
 function getStore() {
   try {
     if (typeof $prefs === "undefined") return {};
-    const raw = $prefs.valueForKey(STORE_KEY);
-    if (!raw) return {};
-    const obj = safeJsonParse(raw);
-    return (obj && typeof obj === "object") ? obj : {};
+    var raw = $prefs.valueForKey(STORE_KEY);
+    var data = raw ? safeJsonParse(raw) : null;
+    return data && typeof data === "object" ? data : {};
   } catch (e) {
-    console.log("[MindVideo] 读取存储失败:", e);
+    console.log("[MindVideo] 读取认证信息失败");
     return {};
   }
 }
@@ -48,199 +44,309 @@ function saveStore(store) {
     if (typeof $prefs === "undefined") return false;
     return $prefs.setValueForKey(JSON.stringify(store), STORE_KEY);
   } catch (e) {
-    console.log("[MindVideo] 保存存储失败:", e);
+    console.log("[MindVideo] 保存认证信息失败");
     return false;
   }
 }
 
-function parseArgs(str) {
-  const out = {};
-  if (!str) return out;
-  const s = String(str).trim();
-  if (!s) return out;
-  for (const part of s.split("&")) {
-    const seg = part.trim();
-    if (!seg) continue;
-    const idx = seg.indexOf("=");
-    if (idx === -1) { out[decodeURIComponent(seg)] = ""; }
-    else { out[decodeURIComponent(seg.slice(0, idx))] = decodeURIComponent(seg.slice(idx + 1)); }
-  }
-  return out;
+function safeDecode(value) {
+  try { return decodeURIComponent(value); } catch (_) { return value; }
 }
 
-function formatDate(ts) {
-  try {
-    const d = new Date(ts);
-    return d.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" });
-  } catch (_) { return "未知"; }
+function parseArgs(value) {
+  var result = {};
+  if (!value) return result;
+  String(value).split("&").forEach(function (part) {
+    var item = part.trim();
+    if (!item) return;
+    var index = item.indexOf("=");
+    var key = index < 0 ? item : item.substring(0, index);
+    var val = index < 0 ? "" : item.substring(index + 1);
+    result[safeDecode(key)] = safeDecode(val);
+  });
+  return result;
 }
 
-// ============ 抓取 Cookie（rewrite 脚本触发） ============
-const isGetHeader = typeof $request !== "undefined" && $request.headers;
-
-if (isGetHeader) {
-  const headers = $request.headers;
-  const url = $request.url || "";
-  const cookie = headers["Cookie"] || headers["cookie"] || "";
-  const auth = headers["Authorization"] || headers["authorization"] || "";
-  const token = auth.replace(/^Bearer\s+/i, "").trim();
-
-  // 每次请求都弹窗——诊断 rewrite 是否触发
-  console.log(`[MindVideo] === Rewrite 脚本被触发 ===`);
-  console.log(`[MindVideo] 请求URL: ${url}`);
-  console.log(`[MindVideo] Cookie: ${cookie ? cookie.substring(0, 50) + "..." : "无"}`);
-  console.log(`[MindVideo] Auth: ${token ? token.substring(0, 20) + "..." : "无"}`);
-
-  // 无条件弹窗确认 rewrite 已生效（每个匹配请求都弹一次）
-  $notify("MindVideo 签到", "脚本被触发", `URL: ${url.substring(0, 40)}...`);
-
-  // 首次触发时记录（用于后续逻辑），但弹窗已经在上面发了
-  const store = getStore();
-  if (!store._firstTriggered) {
-    store._firstTriggered = true;
-    saveStore(store);
-  }
-
-  if (!cookie && !token) {
-    console.log("[MindVideo] 无认证信息，跳过 (登录前的请求/SPA 渲染请求本就没有)");
-    return $done({});
-  }
-
-  if (cookie) store.cookie = cookie;
-  if (token) store.token = token;
-  store.updatedAt = Date.now();
-  saveStore(store);
-
-  console.log("[MindVideo] 认证信息已保存");
-  $notify("MindVideo 签到", "认证信息获取成功", `已保存登录凭证\n来源: ${url.substring(0, 50)}...`);
-  $done({});
-} else {
-  // ============ 定时签到 / 查看账号 ============
-  const args = parseArgs(typeof $argument !== "undefined" ? $argument : "");
-  const store = getStore();
-
-  // 查看已保存账号
-  if (String(args.list || "").trim() === "1") {
-    const cookie = store.cookie || "";
-    const token = store.token || "";
-    if (!cookie && !token) {
-      $notify("MindVideo 签到", "已保存账号", "暂无已保存的认证信息，请先登录 mindvideo.ai");
-    } else {
-      const updated = store.updatedAt ? formatDate(store.updatedAt) : "未知";
-      let info = `更新时间: ${updated}`;
-      if (cookie) {
-        const masked = cookie.substring(0, 20) + "...";
-        info += `\nCookie: ${masked}`;
-      }
-      if (token) {
-        const masked = token.substring(0, 16) + "..." + token.substring(token.length - 8);
-        info += `\nToken: ${masked}`;
-      }
-      $notify("MindVideo 签到", "已保存账号", info);
+function getHeader(headers, wanted) {
+  if (!headers) return "";
+  var target = wanted.toLowerCase();
+  for (var key in headers) {
+    if (Object.prototype.hasOwnProperty.call(headers, key) && key.toLowerCase() === target) {
+      return String(headers[key] || "");
     }
-    return $done();
+  }
+  return "";
+}
+
+function extractToken(auth) {
+  var match = /^Bearer\s+(.+)$/i.exec(String(auth || "").trim());
+  return match ? match[1].trim() : "";
+}
+
+function mask(value, left, right) {
+  var text = String(value || "");
+  if (!text) return "未保存";
+  if (text.length <= left + right) return "已保存（" + text.length + " 字符）";
+  return text.substring(0, left) + "..." + text.substring(text.length - right);
+}
+
+function formatDate(timestamp) {
+  try {
+    return new Date(timestamp).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" });
+  } catch (_) {
+    return "未知";
+  }
+}
+
+function requestMode() {
+  return typeof $request !== "undefined" && $request && $request.headers;
+}
+
+function captureAuth() {
+  var url = String($request.url || "");
+  var headers = $request.headers || {};
+  var auth = getHeader(headers, "authorization");
+  var token = extractToken(auth);
+
+  // 只接受 MindVideo API 域名下的 API 凭证，避免被网页静态请求覆盖。
+  if (!/^https:\/\/api-app\.mindvideo\.ai\/api\//i.test(url)) {
+    $done({});
+    return;
+  }
+  if (!token) {
+    $done({});
+    return;
   }
 
-  // 检查是否有认证信息
-  if (!store.cookie && !store.token) {
-    $notify("MindVideo 签到", "无可用认证信息", "请先访问 mindvideo.ai 并登录");
-    return $done();
+  var store = getStore();
+  var changed = false;
+  if (token && token !== store.token) {
+    store.token = token;
+    changed = true;
   }
-
-  // 构建请求头
-  function buildHeaders() {
-    const headers = {
-      "Accept": "application/json, text/plain, */*",
-      "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-      "Origin": "https://www.mindvideo.ai",
-      "Referer": "https://www.mindvideo.ai/",
-    };
-    if (store.cookie) headers["Cookie"] = store.cookie;
-    if (store.token) headers["Authorization"] = `Bearer ${store.token}`;
-    return headers;
+  if (changed) {
+    store.updatedAt = Date.now();
+    if (saveStore(store)) {
+      console.log("[MindVideo] 登录凭证已更新");
+      $notify("MindVideo 签到", "认证信息已保存", "定时任务可使用最新 Token");
+    } else {
+      $notify("MindVideo 签到", "认证信息保存失败", "请检查 Quantumult X 存储权限后刷新网页");
+    }
   }
+  $done({});
+}
 
-  // 查询积分
-  const queryCredits = () => {
-    return new Promise((resolve) => {
-      $task.fetch({
-        url: `${API_BASE}/api/credits`,
-        method: "GET",
-        headers: buildHeaders(),
-      }).then((resp) => {
-        const data = safeJsonParse(resp.body);
-        resolve(data);
-      }).catch(() => {
-        resolve(null);
+function parseResponse(response) {
+  var body = response && response.body ? response.body : "";
+  return safeJsonParse(body);
+}
+
+function extractData(json) {
+  if (!json || typeof json !== "object") return {};
+  var data = json.data;
+  return data && typeof data === "object" ? data : {};
+}
+
+function firstNumber(values) {
+  for (var i = 0; i < values.length; i++) {
+    if (values[i] === undefined || values[i] === null || values[i] === "") continue;
+    if (typeof values[i] !== "string" && typeof values[i] !== "number") continue;
+    if (typeof values[i] === "string" && !values[i].trim()) continue;
+    var number = Number(values[i]);
+    if (isFinite(number)) return number;
+  }
+  return null;
+}
+
+function extractTotalCredits(json) {
+  var data = extractData(json);
+  var total = data.total && typeof data.total === "object" ? data.total : {};
+  // 官网余额是剩余积分，不能使用累计发放的 total_credits 代替。
+  return firstNumber([total.remaining_credits]);
+}
+
+function extractEarnedCredits(json) {
+  var data = extractData(json);
+  return firstNumber([data.credits, data.reward_credits, data.rewardCredits, data.points, data.reward]);
+}
+
+function getMessage(json) {
+  return json ? String(json.message || json.msg || "") : "";
+}
+
+function isSuccess(response, json) {
+  if (!response || !json) return false;
+  var code = json.code;
+  return response.statusCode === 200 && (code === 0 || code === "0");
+}
+
+function isAlreadyCheckedIn(message) {
+  return /already\s+(?:checked[\s-]?in|signed[\s-]?in)|(?:今日|今天)?已签到/i.test(String(message || ""));
+}
+
+function buildHeaders(token) {
+  var headers = {
+    "Accept": "application/json, text/plain, */*",
+    "User-Agent": UA,
+    "Origin": "https://www.mindvideo.ai",
+    "Referer": "https://www.mindvideo.ai/zh/home/",
+    "i-lang": "zh-CN",
+    "i-version": "1.0.8"
+  };
+  if (token) headers.Authorization = "Bearer " + token;
+
+  return headers;
+}
+
+function fetchApi(path, method, token) {
+  var request = {
+    url: API_BASE + path,
+    method: method,
+    headers: buildHeaders(token)
+  };
+  if (method === "POST") request.body = "";
+  return $task.fetch(request).then(function (response) {
+    return { response: response, json: parseResponse(response) };
+  });
+}
+
+function queryCheckinRecords(token) {
+  return fetchApi("/api/checkin/records", "GET", token);
+}
+
+function queryCredits(token) {
+  return fetchApi("/api/user/credits/stats", "GET", token).catch(function () {
+    console.log("[MindVideo] 查询积分失败");
+    return null;
+  });
+}
+
+function refreshToken(currentToken) {
+  if (!currentToken) return Promise.resolve("");
+  return fetchApi("/api/refresh", "POST", currentToken).then(function (result) {
+    var json = result.json;
+    var data = extractData(json);
+    var token = data.access_token;
+    if (isSuccess(result.response, json) && typeof token === "string" && token.trim()) {
+      token = token.trim();
+      var store = getStore();
+      store.token = String(token);
+      store.updatedAt = Date.now();
+      if (saveStore(store)) {
+        console.log("[MindVideo] Token 已刷新并保存");
+      } else {
+        console.log("[MindVideo] 新 Token 保存失败，仅用于本次任务");
+        $notify("MindVideo 签到", "新 Token 保存失败", "本次继续执行；请检查 QX 存储后重新打开网站");
+      }
+      return token;
+    }
+    console.log("[MindVideo] 刷新未返回新 Token，继续使用现有 Token");
+    return currentToken;
+  }).catch(function () {
+    console.log("[MindVideo] Token 刷新请求失败，继续使用现有 Token");
+    return currentToken;
+  });
+}
+
+function requireSuccess(result, stage) {
+  if (result && isSuccess(result.response, result.json)) return extractData(result.json);
+  var status = result && result.response ? result.response.statusCode : "未知";
+  var code = result && result.json ? result.json.code : "未知";
+  var error = new Error(stage + "失败 | HTTP " + status + " | code=" + code);
+  error.loginExpired = status === 401 || code === 20001 || code === "20001";
+  throw error;
+}
+
+function requireCheckinState(result) {
+  var data = requireSuccess(result, "签到状态查询");
+  if (typeof data.can_checkin_today !== "boolean") {
+    throw new Error("签到状态缺少 can_checkin_today，已停止，避免盲目提交");
+  }
+  return data;
+}
+
+function notifyCheckinState(token, already, before, after, checkinJson) {
+  return queryCredits(token).then(function (result) {
+    var total = result && isSuccess(result.response, result.json) ? extractTotalCredits(result.json) : null;
+    var earned = extractEarnedCredits(checkinJson);
+    if (earned === null) earned = firstNumber([before.single_checkin_credits]);
+    var day = firstNumber([after.current_day]);
+    var title = already ? "今日已签到" : "签到成功";
+    if (!already && earned !== null) title += "，获得 " + earned + " 积分";
+    var detail = total === null ? "剩余积分: 查询失败" : "剩余积分: " + total;
+    if (day !== null) detail += "\n签到天数: " + day;
+    console.log("[MindVideo] " + title + " | " + detail.replace(/\n/g, " | "));
+    $notify("MindVideo 签到", title, detail);
+  });
+}
+
+function runCheckin(token) {
+  return queryCheckinRecords(token).then(function (result) {
+    var before = requireCheckinState(result);
+    if (!before.can_checkin_today) {
+      return notifyCheckinState(token, true, before, before, null);
+    }
+    return fetchApi("/api/checkin", "POST", token).then(function (checkinResult) {
+      var message = getMessage(checkinResult.json);
+      var already = checkinResult.response.statusCode === 200 && isAlreadyCheckedIn(message);
+      if (!already) requireSuccess(checkinResult, "签到提交");
+      // POST 成功后必须读回服务端状态；不通过改写响应或本地推算冒充签到成功。
+      return queryCheckinRecords(token).then(function (verified) {
+        var after = requireCheckinState(verified);
+        if (after.can_checkin_today) throw new Error("服务端仍显示今天可签到");
+        return { data: after };
+      }).catch(function () {
+        return null;
+      }).then(function (verified) {
+        if (!verified) {
+          $notify("MindVideo 签到", "签到状态未确认", "提交后未能确认已签到，请在官网查看；脚本不会自动重复提交");
+          return;
+        }
+        return notifyCheckinState(token, already, before, verified.data, checkinResult.json);
       });
     });
-  };
-
-  // 执行签到
-  const doCheckin = () => {
-    $task.fetch({
-      url: `${API_BASE}/api/checkin`,
-      method: "POST",
-      headers: {
-        ...buildHeaders(),
-        "Content-Type": "application/json",
-      },
-      body: "",
-    }).then(
-      (resp) => {
-        const status = resp.statusCode;
-        const body = resp.body || "";
-        const data = safeJsonParse(body);
-
-        if (!data) {
-          console.log(`[MindVideo] 解析失败 | HTTP ${status} | ${body.substring(0, 200)}`);
-          $notify("MindVideo 签到", "响应解析失败", `HTTP ${status}`);
-          return $done();
-        }
-
-        const code = data.code;
-        const message = data.message || data.msg || "";
-        const d = data.data || {};
-
-        if (status === 200 && (code === 0 || code === 200 || code === "0" || code === "200")) {
-          const credits = parseInt(d.credits || d.reward_credits || d.points || 0);
-          const total = parseInt(d.total_credits || d.total_points || d.balance || 0);
-          console.log(`[MindVideo] 签到成功 | +${credits}积分 | 总计${total}`);
-          $notify("MindVideo 签到 ✓", `签到成功，获得 ${credits} 积分`, `总积分: ${total}`);
-          return $done();
-        }
-
-        if (status === 200 && (message.includes("already") || message.includes("已签到") || message.includes("今日已签到") || message.includes("Already"))) {
-          queryCredits().then((creditData) => {
-            const total = creditData?.data?.total_credits || creditData?.data?.total_points || creditData?.data?.balance || 0;
-            console.log(`[MindVideo] 今日已签到 | 总计${total}`);
-            $notify("MindVideo 签到", "今日已签到", `今天已经签到过了\n总积分: ${total}`);
-          });
-          return $done();
-        }
-
-        if (status === 401 || status === 403) {
-          console.log(`[MindVideo] 登录失效 | HTTP ${status} | code=${code}`);
-          $notify("MindVideo 签到", "登录失效", "认证信息已过期，请重新登录 mindvideo.ai");
-          const s = getStore();
-          delete s.cookie;
-          delete s.token;
-          saveStore(s);
-          return $done();
-        }
-
-        console.log(`[MindVideo] 签到失败 | HTTP ${status} | code=${code} | ${message}`);
-        $notify("MindVideo 签到", "签到失败", message || `HTTP ${status}`);
-        return $done();
-      },
-      (reason) => {
-        const err = reason?.error ? String(reason.error) : String(reason || "");
-        console.log(`[MindVideo] 网络错误 | ${err}`);
-        $notify("MindVideo 签到", "网络错误", err);
-        return $done();
-      }
-    );
-  };
-
-  doCheckin();
+  });
 }
+
+function showSavedAccount(store) {
+  if (!store.token) {
+    $notify("MindVideo 签到", "已保存账号", "暂无 Token，请打开 https://www.mindvideo.ai/zh/home/ 并登录后刷新");
+    $done();
+    return;
+  }
+  var updated = store.updatedAt ? formatDate(store.updatedAt) : "未知";
+  var detail = "更新时间: " + updated + "\nToken: " + mask(store.token, 12, 6);
+  $notify("MindVideo 签到", "已保存账号", detail);
+  $done();
+}
+
+function runScheduledTask() {
+  var args = parseArgs(typeof $argument !== "undefined" ? $argument : "");
+  var store = getStore();
+  if (String(args.list || "").trim() === "1") {
+    showSavedAccount(store);
+    return;
+  }
+  if (typeof store.token !== "string" || !store.token.trim()) {
+    $notify("MindVideo 签到", "无可用 Token", "请打开 https://www.mindvideo.ai/zh/home/ 并登录后刷新");
+    $done();
+    return;
+  }
+  refreshToken(store.token.trim()).then(function (token) {
+    return runCheckin(token);
+  }).then(function () {
+    $done();
+  }).catch(function (error) {
+    if (error && error.loginExpired) {
+      $notify("MindVideo 签到", "登录失效", "请重新登录 MindVideo 并刷新网页；已保存的凭证不自动删除");
+    } else {
+      // 不输出网络异常对象，避免底层错误携带完整请求头和 Token。
+      console.log("[MindVideo] 签到流程未完成，请检查 QX 网络日志");
+      $notify("MindVideo 签到", "签到未完成", "接口、签到状态或网络异常；请检查 QX 日志及官网状态后重试");
+    }
+    $done();
+  });
+}
+
+if (requestMode()) captureAuth();
+else runScheduledTask();
