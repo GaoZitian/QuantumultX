@@ -1,7 +1,7 @@
 /******************************
 
 脚本功能：MindVideo AI 每日签到领积分
-更新说明：2026-12-05
+更新说明：2026-12-06
 使用说明：
   1. 在 Quantumult X 添加下方 [rewrite_local]、[task_local] 与 [MITM] 配置
   2. 在浏览器打开 https://www.mindvideo.ai/zh/home/ 并登录，点击签到并领取积分由
@@ -293,12 +293,11 @@ function requireCheckinState(result) {
   return data;
 }
 
-function notifyCheckinState(token, already, stateChanged, balanceBefore, before, after, checkinJson) {
+function notifyCheckinState(token, already, stateChanged, before, after, checkinJson) {
   return queryCredits(token).then(function (result) {
     var total = result && isSuccess(result.response, result.json) ? extractTotalCredits(result.json) : null;
     // 签到积分走 sources.checkin 通道，未必并入 data.total.remaining_credits，
-    // 因此余额增长只作辅助佐证，主判据取 can_checkin_today 由 true 翻转为 false。
-    var balanceIncreased = balanceBefore !== null && total !== null && total > balanceBefore;
+    // 主判据取 can_checkin_today 由 true 翻转为 false。
     var confirmed = stateChanged || already;
     var earned = extractEarnedCredits(checkinJson);
     if (earned === null && stateChanged) {
@@ -308,25 +307,13 @@ function notifyCheckinState(token, already, stateChanged, balanceBefore, before,
     var title;
     if (confirmed) {
       title = already
-        ? (balanceIncreased
-            ? "今日已签到，积分增加 " + (total - balanceBefore)
-            : "今日已签到" + (earned !== null ? "，+" + earned + " 积分" : ""))
-        : (balanceIncreased
-            ? "签到成功，积分增加 " + (total - balanceBefore)
-            : "签到成功" + (earned !== null ? "，+" + earned + " 积分" : ""));
+        ? "今日已签到"
+        : "签到成功" + (earned !== null ? "，+" + earned + " 积分" : "");
     } else {
       title = "签到请求已提交，未确认到账";
     }
     var detail = total === null ? "剩余积分: 查询失败" : "剩余积分: " + total;
-    if (balanceBefore !== null && total !== null) {
-      var delta = total - balanceBefore;
-      detail += "\n本次余额变化: " + (delta > 0 ? "+" : "") + delta + "（签到积分可能不走余额）";
-    }
-    if (earned !== null) detail += "\n签到接口返回奖励数: " + earned;
-    if (day !== null) detail += "\n签到天数: " + day;
-    if (already) detail += "\n服务端提示今日已签到";
-    else if (stateChanged) detail += "\n服务端签到状态已更新";
-    else detail += "\n服务端未确认签到状态变化，请核对官网积分明细";
+    if (day !== null) detail += "\n连续签到天数: " + day;
     console.log("[MindVideo] " + title + " | " + detail.replace(/\n/g, " | "));
     $notify("MindVideo 签到", title, detail);
   });
@@ -335,10 +322,6 @@ function notifyCheckinState(token, already, stateChanged, balanceBefore, before,
 function runCheckin(token) {
   return Promise.all([queryCheckinRecords(token), queryCredits(token)]).then(function (results) {
     var before = requireCheckinState(results[0]);
-    var creditsBefore = results[1];
-    var balanceBefore = creditsBefore && isSuccess(creditsBefore.response, creditsBefore.json)
-      ? extractTotalCredits(creditsBefore.json)
-      : null;
 
     // can_checkin_today=false 不等于已产生今日签到积分记录；仍调用官网实际签到接口一次。
     if (!before.can_checkin_today) {
@@ -358,7 +341,7 @@ function runCheckin(token) {
       }).catch(function () {
         return { data: {}, stateChanged: false };
       }).then(function (verified) {
-        return notifyCheckinState(token, already, verified.stateChanged, balanceBefore, before, verified.data, checkinResult.json);
+        return notifyCheckinState(token, already, verified.stateChanged, before, verified.data, checkinResult.json);
       });
     });
   });
