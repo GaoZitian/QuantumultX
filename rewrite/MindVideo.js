@@ -4,7 +4,8 @@
 更新说明：2026-12-05
 使用说明：
   1. 在 Quantumult X 添加下方 [rewrite_local]、[task_local] 与 [MITM] 配置
-  2. 在浏览器打开 https://www.mindvideo.ai/zh/home/ 并登录，刷新页面自动保存 Token
+  2. 在浏览器打开 https://www.mindvideo.ai/zh/home/ 并登录，点击签到并领取积分由
+     /api/checkin/records 请求自动保存 Token（凭证已存在时提示"无需再获取"）
   3. 每天 00:04 自动刷新 Token（若接口返回新 Token）并签到
   4. 手动运行并设置 argument=list=1 可查看认证信息状态
 
@@ -118,20 +119,41 @@ function captureAuth() {
     return;
   }
 
+  // 只在"登录态已建立且确定带 Token"的接口上提示，避免任意接口误触发。
+  // 选定 /api/checkin/records 的原因：实测 GET 无 token 返回 401、POST 返回 405，
+  // 即 GET-only 且必须有登录态；它是 /zh/home 登录后必定拉取的签到状态接口，
+  // 命中即等价于"登录成功且新 Token 可用"，比 /api/checkin（GET 恒 405）信号更干净。
+  var AUTH_INTENT_PATH = /^https:\/\/api-app\.mindvideo\.ai\/api\/checkin\/records(?:\?|$)/i;
+  if (!AUTH_INTENT_PATH.test(url)) {
+    console.log("[MindVideo] 非签到状态接口，跳过凭证捕获：" + url);
+    $done({});
+    return;
+  }
+
   var store = getStore();
+  var now = Date.now();
+  // 本脚本 rewrite 匹配全部 /api/ 请求，一次开页会命中多个，提示需节流。
+  var NOTIFY_COOLDOWN = 5 * 60 * 1000;
   var changed = false;
   if (token && token !== store.token) {
     store.token = token;
     changed = true;
   }
   if (changed) {
-    store.updatedAt = Date.now();
+    store.updatedAt = now;
+    store.notifyAt = now;
     if (saveStore(store)) {
       console.log("[MindVideo] 登录凭证已更新");
       $notify("MindVideo 签到", "认证信息已保存", "定时任务可使用最新 Token");
     } else {
       $notify("MindVideo 签到", "认证信息保存失败", "请检查 Quantumult X 存储权限后刷新网页");
     }
+  } else if (store.token && now - (store.notifyAt || 0) > NOTIFY_COOLDOWN) {
+    // Token 未变化：提示已存在，避免每次开页都重复"保存成功"造成骚扰。
+    store.notifyAt = now;
+    saveStore(store);
+    console.log("[MindVideo] 凭证未变化，复用已保存 Token");
+    $notify("MindVideo 签到", "凭证已存在，无需再获取", "可直接运行定时任务签到");
   }
   $done({});
 }
@@ -181,7 +203,13 @@ function isSuccess(response, json) {
 }
 
 function isAlreadyCheckedIn(message) {
-  return /already\s+(?:checked[\s-]?in|signed[\s-]?in)|(?:今日|今天)?已签到/i.test(String(message || ""));
+  var text = String(message || "");
+  if (!text) return false;
+  // 覆盖中英文多种"已签到"说法；后端措辞不统一，漏匹配会把已签到误判成失败。
+  return /already\s+(?:check(?:ed)?[\s-]?in|sign(?:ed)?[\s-]?in)/i.test(text)
+    || /(?:今日|今天|本日)\s*已(?:经)?\s*(?:签到|签过到|打卡|领取)/.test(text)
+    || /已(?:签到|签过到|打卡)/.test(text)
+    || /(?:重复|重复签到|请勿重复|重复操作|重复请求)/.test(text);
 }
 
 function buildHeaders(token) {
@@ -268,34 +296,37 @@ function requireCheckinState(result) {
 function notifyCheckinState(token, already, stateChanged, balanceBefore, before, after, checkinJson) {
   return queryCredits(token).then(function (result) {
     var total = result && isSuccess(result.response, result.json) ? extractTotalCredits(result.json) : null;
+    // 签到积分走 sources.checkin 通道，未必并入 data.total.remaining_credits，
+    // 因此余额增长只作辅助佐证，主判据取 can_checkin_today 由 true 翻转为 false。
     var balanceIncreased = balanceBefore !== null && total !== null && total > balanceBefore;
+    var confirmed = stateChanged || already;
     var earned = extractEarnedCredits(checkinJson);
     if (earned === null && stateChanged) {
       earned = firstNumber([before.single_checkin_credits]);
     }
     var day = firstNumber([after.current_day]);
     var title;
-    if (balanceIncreased) {
+    if (confirmed) {
       title = already
-        ? "积分已增加 " + (total - balanceBefore) + "（签到接口提示已签到）"
-        : "签到成功，积分增加 " + (total - balanceBefore);
-    } else if (already) {
-      title = "签到接口返回已签到，未确认积分到账";
-    } else if (stateChanged) {
-      title = "签到状态已更新，积分未确认";
+        ? (balanceIncreased
+            ? "今日已签到，积分增加 " + (total - balanceBefore)
+            : "今日已签到" + (earned !== null ? "，+" + earned + " 积分" : ""))
+        : (balanceIncreased
+            ? "签到成功，积分增加 " + (total - balanceBefore)
+            : "签到成功" + (earned !== null ? "，+" + earned + " 积分" : ""));
     } else {
-      title = "签到请求已提交，积分未确认";
+      title = "签到请求已提交，未确认到账";
     }
     var detail = total === null ? "剩余积分: 查询失败" : "剩余积分: " + total;
     if (balanceBefore !== null && total !== null) {
       var delta = total - balanceBefore;
-      detail += "\n本次余额变化: " + (delta > 0 ? "+" : "") + delta;
+      detail += "\n本次余额变化: " + (delta > 0 ? "+" : "") + delta + "（签到积分可能不走余额）";
     }
-    if (earned !== null) detail += "\n签到接口返回奖励数: " + earned + "（不等同于余额已到账）";
+    if (earned !== null) detail += "\n签到接口返回奖励数: " + earned;
     if (day !== null) detail += "\n签到天数: " + day;
-    if (!already && !balanceIncreased && !stateChanged) {
-      detail += "\n服务端未确认签到状态变化，请核对官网积分明细";
-    }
+    if (already) detail += "\n服务端提示今日已签到";
+    else if (stateChanged) detail += "\n服务端签到状态已更新";
+    else detail += "\n服务端未确认签到状态变化，请核对官网积分明细";
     console.log("[MindVideo] " + title + " | " + detail.replace(/\n/g, " | "));
     $notify("MindVideo 签到", title, detail);
   });
@@ -363,7 +394,11 @@ function runScheduledTask() {
     $done();
   }).catch(function (error) {
     if (error && error.loginExpired) {
-      $notify("MindVideo 签到", "登录失效", "请重新登录 MindVideo 并刷新网页；已保存的凭证不自动删除");
+      // 与 DeepImg 行为对齐：凭证已失效，清掉以便重新登录时重新捕获。
+      var stale = getStore();
+      delete stale.token;
+      saveStore(stale);
+      $notify("MindVideo 签到", "登录失效", "已清除失效凭证，请重新登录 MindVideo 并刷新网页");
     } else {
       // 不输出网络异常对象，避免底层错误携带完整请求头和 Token。
       console.log("[MindVideo] 签到流程未完成，请检查 QX 网络日志");
