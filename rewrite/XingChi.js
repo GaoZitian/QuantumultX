@@ -1,14 +1,18 @@
 /******************************
 
 脚本功能：星驰API 每日签到领余额
-更新时间：2026-12-06
+更新时间：2026-12-11
 使用说明：
-  1. 打开 Quantumult X，配置好后访问 https://xingchiapi.com 并登录
-  2. 进入个人资料页面时脚本自动抓取 Token 并保存（首次提示，之后静默更新）
-  3. 添加定时任务，每天自动签到
+  1. 打开 Quantumult X，配置好下方 [rewrite_local] 和 [MITM]
+  2. 登录 https://xingchiapi.com 后进入个人资料页面
+     （页面会请求 /api/v1/user/totp/status，可能带 ?timezone=Asia%2FShanghai 查询参数，不影响匹配）
+  3. 脚本抓取 Authorization 头中的 Bearer Token 并保存（首次提示，之后静默更新）
+  4. 添加定时任务，每天自动签到
+  注意：站点为纯前端 SPA，实际请求走 xingchiapi.com/api/v1（同域相对路径），
+        不是 api.xingchiapi.com；MITM 必须包含 xingchiapi.com 才能解密
 
 [rewrite_local]
-^https:\/\/api\.xingchiapi\.com\/api\/v1\/user\/totp\/status url script-request-header https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/XingChi.js
+^https:\/\/xingchiapi\.com\/api\/v1\/user\/totp\/status url script-request-header https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/XingChi.js
 
 [task_local]
 4 0 * * * https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/XingChi.js, tag=星驰签到, enabled=true
@@ -17,7 +21,7 @@
 4 0 * * * https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/XingChi.js, tag=星驰查看账号, enabled=true, argument=list=1
 
 [MITM]
-hostname = %APPEND% api.xingchiapi.com
+hostname = %APPEND% xingchiapi.com
 
 ******************************/
 

@@ -296,12 +296,17 @@ function requireCheckinState(result) {
 function notifyCheckinState(token, already, stateChanged, before, after, checkinJson) {
   return queryCredits(token).then(function (result) {
     var total = result && isSuccess(result.response, result.json) ? extractTotalCredits(result.json) : null;
-    // 签到积分走 sources.checkin 通道，未必并入 data.total.remaining_credits，
-    // 主判据取 can_checkin_today 由 true 翻转为 false。
     var confirmed = stateChanged || already;
+    // +N 数据源：POST /api/checkin 响应不含任何积分字段（实测+前端代码双重确认），
+    // extractEarnedCredits 恒返回 null；必须从签到后的 records 取 single_checkin_credits。
+    // 不再依赖 stateChanged 兜底：脚本运行前若已签到（before.can_checkin_today=false），
+    // stateChanged 恒为 false，旧兜底永远不触发，这就是此前显示 +0 的根因。
+    // 注意：single_checkin_credits 是签到计数口径，实测不并入积分账户
+    //（sources.checkin 池为 0、credits/logs 无入账记录）；若日后平台改为入账，
+    // 此字段即为每日常量奖励值，显示仍然正确。
     var earned = extractEarnedCredits(checkinJson);
-    if (earned === null && stateChanged) {
-      earned = firstNumber([before.single_checkin_credits]);
+    if (earned === null) {
+      earned = firstNumber([after.single_checkin_credits, before.single_checkin_credits]);
     }
     var day = firstNumber([after.current_day]);
     var title;
