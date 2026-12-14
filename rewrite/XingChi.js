@@ -1,7 +1,7 @@
 /******************************
 
 脚本功能：星驰API 每日签到领余额
-更新时间：2026-12-11
+更新时间：2026-12-15
 使用说明：
   1. 打开 Quantumult X，配置好下方 [rewrite_local] 和 [MITM]
   2. 登录 https://xingchiapi.com 后进入个人资料页面
@@ -10,9 +10,14 @@
   4. 添加定时任务，每天自动签到
   注意：站点为纯前端 SPA，实际请求走 xingchiapi.com/api/v1（同域相对路径），
         不是 api.xingchiapi.com；MITM 必须包含 xingchiapi.com 才能解密
+  注意：脚本使用 refresh_token 自动续期，登录后请完整走一遍「登录 → 个人资料页」，
+        使前端拿到 refresh_token；此后 access_token 过期会自动换新，无需重新登录
+  注意：登录接口带 Turnstile 人机验证，脚本无法自动重登，refresh_token 是唯一续期途径
 
 [rewrite_local]
 ^https:\/\/xingchiapi\.com\/api\/v1\/user\/totp\/status url script-request-header https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/XingChi.js
+^https:\/\/xingchiapi\.com\/api\/v1\/auth\/refresh url script-request-body https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/XingChi.js
+^https:\/\/xingchiapi\.com\/api\/v1\/auth\/login url script-response-body https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/XingChi.js
 
 [task_local]
 4 0 * * * https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/rewrite/XingChi.js, tag=星驰签到, enabled=true
@@ -75,13 +80,54 @@ function maskToken(t) {
   return t.substring(0, 12) + "..." + t.substring(t.length - 6);
 }
 
-// ============ 抓取 Token（rewrite 脚本触发，profile 页面） ============
+// ============ 抓取 Token / refresh_token（rewrite 脚本触发） ============
+// 三种触发入口：
+// 1) script-request-header (totp/status)      → 从 Authorization 抓 Bearer token
+// 2) script-request-body  (/auth/refresh)     → 从请求体抓 refresh_token
+// 3) script-response-body (/auth/login)       → 从登录响应抓 access_token + refresh_token
 const isGetHeader = typeof $request !== "undefined" && $request.headers;
+const isLoginResponse = typeof $response !== "undefined" && $request && /\/api\/v1\/auth\/login/.test($request.url || "");
 
-if (isGetHeader) {
+if (isLoginResponse) {
+  // 登录响应：{ access_token, refresh_token, expires_in, user }
+  const respBody = $response && $response.body ? $response.body : "";
+  const obj = safeJsonParse(respBody);
+  if (obj && obj.access_token) {
+    const store = getStore();
+    const hadToken = !!store.token;
+    store.token = obj.access_token;
+    if (obj.refresh_token) store.refresh_token = obj.refresh_token;
+    saveStore(store);
+    console.log("[XingChi] 已从登录响应保存 access_token / refresh_token");
+    if (!hadToken) {
+      $notify("星驰公益站", "Token 已获取", "已保存登录凭证，定时任务将自动签到");
+    }
+  } else {
+    console.log("[XingChi] 登录响应中未找到 access_token");
+  }
+  return $done({});
+} else if (isGetHeader) {
   const headers = $request.headers;
   const auth = headers["Authorization"] || headers["authorization"] || "";
   const token = auth.replace(/^Bearer\s+/i, "").trim();
+
+  // 命中 /auth/refresh 的 script-request-body：从请求体抓 refresh_token
+  // 前端 401 自动刷新时会 POST /auth/refresh，body = {"refresh_token":"..."}
+  if ($request.url && /\/api\/v1\/auth\/refresh/.test($request.url)) {
+    const body = $request.body || "";
+    const bodyObj = safeJsonParse(body);
+    if (bodyObj && bodyObj.refresh_token) {
+      const store = getStore();
+      const isNew = store.refresh_token !== bodyObj.refresh_token;
+      store.refresh_token = bodyObj.refresh_token;
+      if (!store.token) store.token = token;
+      saveStore(store);
+      if (isNew) {
+        console.log("[XingChi] 已捕获 refresh_token 并保存");
+      }
+    }
+    return $done({});
+  }
 
   if (!token) {
     return $done({});
@@ -108,19 +154,82 @@ if (isGetHeader) {
   // 查看已保存账号
   if (String(args.list || "").trim() === "1") {
     const token = store.token;
-    if (!token) {
+    const rt = store.refresh_token;
+    if (!token && !rt) {
       $notify("星驰公益站", "已保存账号", "暂无已保存的 Token，请先登录 xingchiapi.com/profile");
     } else {
-      $notify("星驰公益站", "已保存账号", `Token: ${maskToken(token)}`);
+      const parts = [];
+      if (token) parts.push(`Token: ${maskToken(token)}`);
+      if (rt) parts.push(`refresh: ${maskToken(rt)}`);
+      $notify("星驰公益站", "已保存账号", parts.join("\n"));
     }
     return $done();
   }
 
-  // 检查是否有 Token
-  if (!store.token) {
+  // 检查是否有 Token（只有 refresh_token 也能自愈，下方 refreshIfNeeded 会换出新 token）
+  if (!store.token && !store.refresh_token) {
     $notify("星驰公益站", "无可用 Token", "请先访问 https://xingchiapi.com/profile 并登录");
     return $done();
   }
+
+  // ============ refresh_token 续期（MindVideo.js 模式） ============
+  // 有 refresh_token 时，签到前先调 /auth/refresh 换新 access_token，避免两天过期
+  const refreshIfNeeded = () => {
+    const st = getStore();
+    if (!st.refresh_token) {
+      // 无 refresh_token：直接原逻辑签到（旧 token 可能仍有效）
+      console.log("[XingChi] 无 refresh_token，直接签到");
+      return Promise.resolve({ token: st.token, usedRefresh: false });
+    }
+    return $task.fetch({
+      url: `${API_BASE}/auth/refresh`,
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/plain, */*",
+        "Origin": "https://xingchiapi.com",
+        "Referer": "https://xingchiapi.com/",
+      },
+      body: JSON.stringify({ refresh_token: st.refresh_token }),
+    }).then((resp) => {
+      const statusCode = resp.statusCode;
+      const body = resp.body || "";
+      const data = safeJsonParse(body);
+      if (statusCode === 200 && data && (data.code === 0 || data.code === "0") && data.data) {
+        const d = data.data;
+        const newToken = d.access_token;
+        const newRt = d.refresh_token || st.refresh_token;
+        if (newToken) {
+          const s2 = getStore();
+          s2.token = newToken;
+          if (newRt) s2.refresh_token = newRt;
+          saveStore(s2);
+          console.log("[XingChi] refresh_token 续期成功，已更新 token");
+          return Promise.resolve({ token: newToken, usedRefresh: true });
+        }
+      }
+      // refresh_token 已失效：服务端返回 401 / REFRESH_TOKEN_INVALID
+      const reason = data && data.reason;
+      if (statusCode === 401 || reason === "REFRESH_TOKEN_INVALID") {
+        console.log(`[XingChi] refresh_token 已失效 | HTTP ${statusCode} | ${body.substring(0, 120)}`);
+        const s2 = getStore();
+        delete s2.refresh_token;
+        saveStore(s2);
+        // refresh_token 失效且无 token 可用 → 只能重新登录
+        if (!s2.token) {
+          $notify("星驰公益站", "无可用 Token", "请先访问 https://xingchiapi.com/profile 并登录");
+          return Promise.resolve({ token: null, usedRefresh: false });
+        }
+      } else {
+        console.log(`[XingChi] refresh 未成功 | HTTP ${statusCode} | ${body.substring(0, 120)}`);
+      }
+      // refresh 失败：回退到旧 token（若仍有效则签到成功）
+      return Promise.resolve({ token: st.token, usedRefresh: false });
+    }, () => {
+      // 网络错误：回退旧 token
+      return Promise.resolve({ token: st.token, usedRefresh: false });
+    });
+  };
 
   // 执行签到
   const doCheckin = (token) => {
@@ -194,7 +303,7 @@ if (isGetHeader) {
             return $done();
           }
 
-          // 登录失效
+          // 登录失效（第 4 条保持原样：删除 token 并提示重新登录）
           if (statusCode === 401 || statusCode === 403 || code === "UNAUTHORIZED" || code === 20001) {
             console.log(`[XingChi] 登录失效 | HTTP ${statusCode} | code=${code}`);
             $notify("星驰公益站", "登录失效", "Token 已过期，请重新登录 xingchiapi.com/profile");
@@ -221,6 +330,10 @@ if (isGetHeader) {
     });
   };
 
-  // 执行签到
-  doCheckin(store.token);
+  // 先尝试续期（若有 refresh_token），再用（可能已更新的）token 签到
+  refreshIfNeeded().then(({ token }) => {
+    // refresh_token 失效且无 token 可用时已提示，直接结束
+    if (!token) return $done();
+    doCheckin(token);
+  });
 }
