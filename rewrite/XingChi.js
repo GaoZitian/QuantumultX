@@ -89,21 +89,27 @@ const isGetHeader = typeof $request !== "undefined" && $request.headers;
 const isLoginResponse = typeof $response !== "undefined" && $request && /\/api\/v1\/auth\/login/.test($request.url || "");
 
 if (isLoginResponse) {
-  // 登录响应：{ access_token, refresh_token, expires_in, user }
+  // 登录响应原始 body 为包壳结构：{ code:0, message:..., data: { access_token, refresh_token, expires_in, user } }
+  // （前端 n 实例的响应拦截器会 `e.data = t.data` 解壳，
+  //   但 QX 的 script-response-body 拿到的是未解壳的原始 body，需自行解壳）
   const respBody = $response && $response.body ? $response.body : "";
   const obj = safeJsonParse(respBody);
-  if (obj && obj.access_token) {
+  const inner = obj && obj.data && typeof obj.data === "object" ? obj.data : obj;
+  const accessToken = inner ? inner.access_token : null;
+  const refreshToken = inner ? inner.refresh_token : null;
+  if (accessToken) {
     const store = getStore();
     const hadToken = !!store.token;
-    store.token = obj.access_token;
-    if (obj.refresh_token) store.refresh_token = obj.refresh_token;
+    store.token = accessToken;
+    if (refreshToken) store.refresh_token = refreshToken;
     saveStore(store);
-    console.log("[XingChi] 已从登录响应保存 access_token / refresh_token");
+    console.log(`[XingChi] 已从登录响应保存 access_token${refreshToken ? " 和 refresh_token" : ""}`);
     if (!hadToken) {
       $notify("星驰公益站", "Token 已获取", "已保存登录凭证，定时任务将自动签到");
     }
   } else {
-    console.log("[XingChi] 登录响应中未找到 access_token");
+    const keys = obj ? Object.keys(obj).join(",") : "parse_failed";
+    console.log(`[XingChi] 登录响应中未找到 access_token，顶层 keys=${keys}` + (inner && inner !== obj ? `, data keys=${Object.keys(inner).join(",")}` : ""));
   }
   return $done({});
 } else if (isGetHeader) {
