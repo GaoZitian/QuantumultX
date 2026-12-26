@@ -1,0 +1,13 @@
+#!name=Muse分流
+#!desc=MuseAI
+#!author=taylor
+
+host-suffix, muse.ai, Muse
+host-suffix, meta.ai, Muse
+host-suffix, meta.com, Muse
+host-suffix, museai.com, Muse
+host-suffix, atmeta.com, Muse
+host-suffix, fbcdn.net, Muse
+host-suffix, facebook.com, Muse
+host-suffix, metaaivm.com, Muse
+host-suffix, cdninstagram.com, Muse
