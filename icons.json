@@ -89,6 +89,18 @@
     {
       "name": "ZhuanZhuan.png",
       "url": "https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/icons/ZhuanZhuan.png"
+    },
+    {
+      "name": "BDMilk.png",
+      "url": "https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/icons/BDMilk.png"
+    },
+    {
+      "name": "WGMilk.png",
+      "url": "https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/icons/WGMilk.png"
+    },
+    {
+      "name": "CGMilk.png",
+      "url": "https://raw.githubusercontent.com/GaoZitian/QuantumultX/main/icons/CGMilk.png"
     }
   ]
 }
